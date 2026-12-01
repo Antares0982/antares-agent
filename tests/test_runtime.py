@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from antares_agent.config import Settings
-from antares_agent.manifest import empty
 from antares_agent.runtime import Runtime, prepare_home
 
 
@@ -42,7 +41,7 @@ async def test_forced_policy(tmp_path):
         ]
     )
     for mode, effort in (("plan", None), ("auto", "ultra")):
-        await runtime.turn("thread", "hello", mode, effort, "fixture-model", empty(tmp_path))
+        await runtime.turn("thread", "hello", mode, effort, "fixture-model")
     assert all(
         c["approvalsReviewer"] == "auto_review" and c["approvalPolicy"] == "on-request"
         for c in calls

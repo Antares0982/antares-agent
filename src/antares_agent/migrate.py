@@ -1,26 +1,51 @@
 from __future__ import annotations
 
+import re
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .manifest import load
+
+def remove_index_pointer(root: Path) -> None:
+    path = (root / "AGENTS.md").resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        return
+    original = path.read_bytes()
+    pointer = (
+        "本目录是多仓库工作区。动手前先读 `.agent/workspace-index.md` 了解仓库划分与跨仓库约束。"
+    )
+    updated = re.sub(
+        rb"(?m)^<!-- antares-agent:workspace-pointer -->\r?\n"
+        + re.escape(pointer.encode())
+        + rb"(?:\r?\n(?:\r?\n)?|\Z)",
+        b"",
+        original,
+        count=1,
+    )
+    if updated != original:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            try:
+                file.write(updated)
+                file.flush()
+                shutil.copymode(path, temporary)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 def migrate(root: Path, apply=False):
     root = root.resolve()
-    manifest = load(root)
     moves = []
-    for folder in dict.fromkeys([root, *(r.abspath(root) for r in manifest.repos)]):
-        instruction = folder / "CLAUDE.md"
-        if instruction.exists():
-            moves.append((instruction, folder / "AGENTS.md"))
-        skills = folder / ".claude" / "skills"
-        if skills.is_dir():
-            moves.extend(
-                (skill, folder / ".agents" / "skills" / skill.name)
-                for skill in sorted(skills.iterdir())
-            )
+    instruction = root / "CLAUDE.md"
+    if instruction.exists():
+        moves.append((instruction, root / "AGENTS.md"))
+    skills = root / ".claude" / "skills"
+    if skills.is_dir():
+        moves.extend(
+            (skill, root / ".agents" / "skills" / skill.name) for skill in sorted(skills.iterdir())
+        )
     problems = []
     targets = set()
     for source, target in moves:

@@ -7,17 +7,17 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from openai_codex.errors import InvalidRequestError
 
-from . import gitdiff, index
 from .artifacts import Artifacts, signature
 from .config import Settings
 from .eventlog import EventLog
 from .events import Event, EventType, ThreadStatus
-from .manifest import Manifest
 from .profiles import ORCHESTRATION, Profile
 from .runtime import Runtime
+from .skills import skill_root
 from .translate import Translator
 
 log = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ class ThreadRunner:
         self,
         thread_id: str,
         settings: Settings,
-        manifest: Manifest,
+        scratch: Path,
         profile: Profile,
         event_log=None,
         runtime=None,
@@ -55,7 +55,7 @@ class ThreadRunner:
         prompt="",
     ):
         self.settings = settings
-        self.manifest = manifest
+        self.scratch = scratch
         self.state = ThreadState(thread_id, profile)
         self.log = event_log or EventLog(thread_id, capacity=settings.event_buffer)
         self.runtime = runtime or Runtime(settings)
@@ -65,7 +65,7 @@ class ThreadRunner:
         self.persist = persist or (lambda state: None)
         self.prompt = prompt
         self._outbox_errors: dict[str, str] = {}
-        self.translator = Translator(thread_id, manifest, settings)
+        self.translator = Translator(thread_id)
         self.last_active = time.monotonic()
         self._pump: asyncio.Task | None = None
         self._turn_id: str | None = None
@@ -83,16 +83,16 @@ class ThreadRunner:
 
     @property
     def outbox(self):
-        return self.settings.workspace / self.manifest.scratch / "outbox" / self.thread_id
+        path = self.scratch / "outbox" / self.thread_id
+        if not path.resolve().is_relative_to(self.settings.workspace.resolve()):
+            raise ValueError(f"路径超出工作区：{path}")
+        return path
 
     async def start(self, resume=None):
         self.state.session_id = resume
         if not self.state.permission_mode:
             self.state.permission_mode = self.state.profile.permission_mode
-        skills = self.settings.workspace / ".agents" / "skills"
-        for path in (skills, self.outbox):
-            if not path.resolve().is_relative_to(self.settings.workspace.resolve()):
-                raise ValueError(f"路径超出工作区：{path}")
+        skills = skill_root(self.settings.workspace)
         self.outbox.mkdir(parents=True, exist_ok=True)
         skills.mkdir(parents=True, exist_ok=True)
 
@@ -147,8 +147,7 @@ class ThreadRunner:
             async with self.runtime.slots:
                 self._waiting = False
                 while inputs is not None and not self._stopping:
-                    await asyncio.to_thread(index.write, self.manifest)
-                    await self.runtime.skills(self.manifest)
+                    await self.runtime.skills()
                     instructions = ORCHESTRATION + OUTBOX_HINT.format(
                         path=self.outbox, limit=self.settings.max_file_bytes
                     )
@@ -185,7 +184,6 @@ class ThreadRunner:
                         self.state.permission_mode,
                         self.state.effort,
                         model,
-                        self.manifest,
                     )
                     turn_id = started.turn.id
                     self._turn_id = turn_id
@@ -218,7 +216,6 @@ class ThreadRunner:
                                 break
                     finally:
                         client.unregister_turn_notifications(turn_id)
-                    await self._publish_diffs()
                     await self._publish_outbox()
                     await self.runtime.release(session)
                     self.persist(self.state)
@@ -311,21 +308,6 @@ class ThreadRunner:
                 },
             )
         )
-
-    async def _publish_diffs(self) -> None:
-        for diff in await gitdiff.collect(self.manifest):
-            self.log.publish(
-                Event(
-                    type=EventType.DIFF,
-                    thread_id=self.thread_id,
-                    data={
-                        "repo": diff.repo,
-                        "stat": diff.stat,
-                        "patch": diff.patch,
-                        "truncated": diff.truncated,
-                    },
-                )
-            )
 
     async def _publish_outbox(self) -> None:
         if not self.outbox.is_dir():

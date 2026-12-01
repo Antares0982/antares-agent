@@ -7,7 +7,7 @@ from .events import Event, EventType
 
 
 class Translator:
-    def __init__(self, thread_id, manifest=None, settings=None):
+    def __init__(self, thread_id):
         self.thread_id = thread_id
         self.background_tasks: set[str] = set()
         self.reset()

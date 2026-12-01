@@ -42,3 +42,16 @@ def test_child_completion():
     }
     assert translator.handle(event("item/completed", item=item))[-1].type == "agent.done"
     assert not translator.background_tasks
+
+
+def test_native_file_change():
+    translator = Translator("thr_1")
+    changes = [{"path": "web/notes.md", "kind": {"type": "update"}, "diff": "+hello"}]
+    item = {"type": "fileChange", "id": "edit", "changes": changes, "status": "inProgress"}
+    call = translator.handle(event("item/started", item=item))[0]
+    assert call.type == "tool.call"
+    assert call.data["render"] == "diff"
+    assert call.data["input"]["changes"] == changes
+    item["status"] = "completed"
+    result = translator.handle(event("item/completed", item=item))[0]
+    assert result.type == "tool.result" and not result.data["is_error"]

@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, model_validator
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
 
-from . import index, preflight
+from . import preflight
 from .artifacts import MAX_BYTES, descriptor
 from .config import Settings
 from .events import Event, EventType
@@ -36,7 +36,9 @@ from .manager import (
     UnknownProfile,
     UnknownThread,
 )
+from .migrate import remove_index_pointer
 from .runtime import ModelsUnavailable
+from .skills import SkillError
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -110,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         preflight.run(settings)
+        remove_index_pointer(settings.workspace)
         store = Store(settings.db_path)
         app.state.settings = settings
         app.state.store = store
@@ -225,7 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, str(exc)) from exc
         except ModelsUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
-        except index.DuplicateSkillError as exc:
+        except SkillError as exc:
             raise HTTPException(400, str(exc)) from exc
         result = _thread_payload(row, manager(request))
         result["effort_reset"] = body.effort is not None and row.effort is None

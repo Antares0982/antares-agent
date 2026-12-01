@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from antares_agent.config import Settings
-from antares_agent.manager import ThreadManager
+from antares_agent.manager import Attachment, ThreadManager
 from antares_agent.store import Store
 
 
@@ -55,6 +55,37 @@ def park(manager: ThreadManager, thread_id: str, *, idle_for: float, busy: bool 
     manager._live[thread_id] = FakeRunner(  # type: ignore[assignment]
         busy=busy, last_active=time.monotonic() - idle_for
     )
+
+
+async def test_workspace_options(tmp_path):
+    manager = make(tmp_path, ttl=60)
+    root = manager.settings.workspace
+    (root / "workspace.toml").write_text(
+        '[workspace]\nscratch = "transfer"\ndefault_profile = "plan"\n'
+        '[[repo]]\npath = "missing"\n[[relation]]\nfrom = "old"\n'
+    )
+    row = await manager.create()
+    assert row.profile == "plan"
+    assert (await manager.create("auto")).profile == "auto"
+    runner = await manager.runner(row.thread_id)
+    assert runner.outbox == root / "transfer" / "outbox" / row.thread_id
+    manager._stash(runner, "", [Attachment("test.txt", "text/plain", data=b"hello")])
+    inbox = root / "transfer" / "inbox" / row.thread_id
+    assert [path.read_bytes() for path in inbox.iterdir()] == [b"hello"]
+    assert not (root / "transfer/workspace-index.md").exists()
+    assert not (root / "AGENTS.md").exists()
+    await manager.shutdown()
+    manager.store.close()
+
+
+def test_scratch_escape(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "link").symlink_to(tmp_path)
+    settings = Settings(workspace=root)
+    for scratch in ("../outside", str(tmp_path), "link"):
+        (root / "workspace.toml").write_text(f'[workspace]\nscratch = "{scratch}"')
+        assert settings.workspace_options().scratch == root / ".agent"
 
 
 async def test_a_long_idle_thread_is_closed(tmp_path: Path) -> None:

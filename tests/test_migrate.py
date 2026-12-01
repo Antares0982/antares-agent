@@ -1,6 +1,6 @@
 import pytest
 
-from antares_agent.migrate import migrate
+from antares_agent.migrate import migrate, remove_index_pointer
 
 
 def test_workspace_migration(tmp_path):
@@ -33,3 +33,21 @@ def test_migration_escape(tmp_path):
     with pytest.raises(ValueError):
         migrate(work, True)
     assert not (tmp_path / "outside").exists()
+
+
+def test_pointer_cleanup(tmp_path):
+    path = tmp_path / "AGENTS.md"
+    marker = b"<!-- antares-agent:workspace-pointer -->\r\n"
+    pointer = (
+        "本目录是多仓库工作区。动手前先读 `.agent/workspace-index.md` 了解仓库划分与跨仓库约束。"
+    ).encode()
+    custom = b"See .agent/workspace-index.md for my own notes.\r\n"
+    path.write_bytes(b"# Rules\r\n" + marker + pointer + b"\r\n\r\n" + custom)
+    remove_index_pointer(tmp_path)
+    assert path.read_bytes() == b"# Rules\r\n" + custom
+    stamp = path.stat().st_mtime_ns
+    remove_index_pointer(tmp_path)
+    assert path.stat().st_mtime_ns == stamp
+    path.write_bytes(marker + custom)
+    remove_index_pointer(tmp_path)
+    assert path.read_bytes() == marker + custom

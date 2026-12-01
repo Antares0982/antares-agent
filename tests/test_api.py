@@ -45,7 +45,7 @@ def client(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
             )()
             self.log = event_log
             self.thread_id = thread_id
-            self.manifest = type("M", (), {"scratch": ".agent"})()
+            self.scratch = settings.workspace / ".agent"
             self.sent: list[str] = []
             self.busy = False
             self.mode: str | None = None
@@ -131,6 +131,27 @@ def test_fixed_profiles(client: TestClient, settings: Settings) -> None:
 
 def test_unknown_profile_is_rejected(client: TestClient) -> None:
     assert client.post("/v1/threads", json={"profile": "nope"}).status_code == 400
+
+
+def test_workspace_skills(client: TestClient, settings: Settings) -> None:
+    root = settings.workspace
+    content = '---\nname: "shared"\ndescription: Shared skill\n---\n'
+    for directory in (root, root / "repo"):
+        skill = directory / ".agents/skills/one/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(content)
+    (root / "workspace.toml").write_text('[[repo]]\npath = "repo"\n')
+    assert client.post("/v1/threads", json={}).status_code == 201
+    other = root / ".agents/skills/two/SKILL.md"
+    other.parent.mkdir()
+    other.write_text(content)
+    assert client.post("/v1/threads", json={}).status_code == 400
+    other.unlink()
+    outside = root.parent / "external-skill"
+    outside.write_text(content)
+    other.symlink_to(outside)
+    response = client.post("/v1/threads", json={})
+    assert response.status_code == 400 and "超出工作区" in response.json()["detail"]
 
 
 def test_model_selection(client: TestClient, settings: Settings, monkeypatch) -> None:

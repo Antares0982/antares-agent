@@ -9,7 +9,6 @@ from openai_codex.client import CodexClient, CodexConfig
 from openai_codex.errors import InvalidRequestError
 from openai_codex.generated.v2_all import (
     ModelListResponse,
-    SkillsExtraRootsSetResponse,
     SkillsListResponse,
     ThreadArchiveResponse,
     ThreadUnsubscribeResponse,
@@ -17,6 +16,7 @@ from openai_codex.generated.v2_all import (
 
 from .auth import TokenClient
 from .config import Settings
+from .skills import check_skills, skill_root
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +78,6 @@ class Runtime:
         self.notifications: asyncio.Task | None = None
         self.usage: dict[str, dict] = {}
         self.default_model: str | None = None
-        self.skill_roots: list[str] = []
 
     def handle_request(self, method, params):
         if method == "account/chatgptAuthTokens/refresh" and self.tokens:
@@ -171,16 +170,9 @@ class Runtime:
         except Exception as exc:
             raise ModelsUnavailable("模型列表暂不可用，请稍后重试") from exc
 
-    async def skills(self, manifest):
+    async def skills(self):
+        await asyncio.to_thread(check_skills, self.settings.workspace)
         client = await self.start()
-        roots = self.skill_paths(manifest)
-        self.skill_roots = [str(path) for path in roots if path.is_dir()]
-        await asyncio.to_thread(
-            client.request,
-            "skills/extraRoots/set",
-            {"extraRoots": self.skill_roots},
-            response_model=SkillsExtraRootsSetResponse,
-        )
         await asyncio.to_thread(
             client.request,
             "skills/list",
@@ -188,22 +180,16 @@ class Runtime:
             response_model=SkillsListResponse,
         )
 
-    def skill_paths(self, manifest):
-        roots = [self.settings.workspace / ".agents" / "skills"]
-        roots += [r.abspath(manifest.root) / ".agents" / "skills" for r in manifest.repos]
-        for path in roots:
-            if not path.resolve().is_relative_to(self.settings.workspace.resolve()):
-                raise ValueError(f"技能路径超出工作区：{path}")
-        return list(dict.fromkeys(roots))
-
-    def sandbox(self, mode, manifest):
+    def sandbox(self, mode):
         if mode == "plan":
             return {"type": "readOnly"}
-        roots = self.skill_paths(manifest)
         return {
             "type": "workspaceWrite",
             "networkAccess": True,
-            "writableRoots": [str(self.settings.workspace), *map(str, roots)],
+            "writableRoots": [
+                str(self.settings.workspace),
+                str(skill_root(self.settings.workspace)),
+            ],
         }
 
     async def prepare(self, session, model, mode, instructions):
@@ -227,7 +213,7 @@ class Runtime:
         self.default_model = result.model
         return result.thread.id, model or result.model
 
-    async def turn(self, session, inputs, mode, effort, model, manifest):
+    async def turn(self, session, inputs, mode, effort, model):
         client = await self.start()
         self.usage.pop(session, None)
         info = next((item for item in await self.models() if item["id"] == model), None)
@@ -239,7 +225,7 @@ class Runtime:
             "model": model,
             "approvalPolicy": "on-request",
             "approvalsReviewer": "auto_review",
-            "sandboxPolicy": self.sandbox(mode, manifest),
+            "sandboxPolicy": self.sandbox(mode),
             "collaborationMode": {
                 "mode": "plan" if mode == "plan" else "default",
                 "settings": {

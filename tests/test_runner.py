@@ -8,7 +8,6 @@ import pytest
 from openai_codex.errors import InvalidRequestError, TransportClosedError
 
 from antares_agent.config import Settings
-from antares_agent.manifest import empty
 from antares_agent.profiles import Profile
 from antares_agent.runner import ThreadRunner
 
@@ -25,7 +24,7 @@ class FakeRuntime:
         self.steered = []
         self.unregistered = []
 
-    async def skills(self, manifest):
+    async def skills(self):
         pass
 
     async def prepare(self, session, profile, mode, instructions):
@@ -33,7 +32,7 @@ class FakeRuntime:
         self.prepared_model = profile
         return session or "codex-session", profile or "fixture-model"
 
-    async def turn(self, session, inputs, mode, profile, model, manifest):
+    async def turn(self, session, inputs, mode, profile, model):
         self.sent.append((inputs, mode))
         return SimpleNamespace(turn=SimpleNamespace(id=f"turn-{len(self.sent)}"))
 
@@ -72,7 +71,7 @@ async def make(tmp_path):
     runner = ThreadRunner(
         "thr_1",
         settings,
-        empty(tmp_path),
+        tmp_path / ".agent",
         Profile("auto"),
         runtime=runtime,
         persist=lambda state: saved.append(state.session_id),
@@ -147,7 +146,7 @@ async def test_cleanup_queue(tmp_path):
         cleaning.set()
         await release.wait()
 
-    runner._publish_diffs = cleanup
+    runner._publish_outbox = cleanup
     await runner.send("first")
     await wait_for(lambda: runner._turn_id is not None)
     runtime.finish()

@@ -11,7 +11,6 @@ from openai_codex.client import CodexClient
 from openai_codex.errors import InvalidRequestError
 from openai_codex.generated.v2_all import (
     CommandExecResponse,
-    SkillsExtraRootsSetResponse,
     SkillsListResponse,
 )
 
@@ -22,7 +21,8 @@ from antares_agent.runtime import Runtime, runtime_config
 pytestmark = pytest.mark.skipif(os.getenv("ANTARES_CONTRACT") != "1", reason="real CLI opt-in")
 
 
-def test_runtime_contract(tmp_path):
+def test_runtime_contract(tmp_path, model_endpoint):
+    base_url, _ = model_endpoint
     work = tmp_path / "work"
     work.mkdir()
     home = tmp_path / "codex"
@@ -68,7 +68,7 @@ def test_runtime_contract(tmp_path):
                 "model_provider": "fixture",
                 "model_providers.fixture": {
                     "name": "fixture",
-                    "base_url": "http://127.0.0.1:1",
+                    "base_url": base_url,
                     "wire_api": "responses",
                     "request_max_retries": 0,
                     "stream_max_retries": 0,
@@ -96,11 +96,8 @@ def test_runtime_contract(tmp_path):
         assert resumed.model == models[1].model
         skills = work / ".agents/skills"
         skills.mkdir(parents=True)
-        client.request(
-            "skills/extraRoots/set",
-            {"extraRoots": [str(skills)]},
-            response_model=SkillsExtraRootsSetResponse,
-        )
+        for name in ("api", "web"):
+            subprocess.run(["git", "init", "-q", str(work / name)], check=True)
         result = client.request(
             "command/exec",
             {
@@ -108,20 +105,18 @@ def test_runtime_contract(tmp_path):
                 "command": [
                     "/bin/sh",
                     "-ec",
+                    "echo contract > api/contract; cp api/contract web/contract; "
                     "mkdir -p .agents/skills/probe; "
                     "printf -- '---\nname: probe\ndescription: fixture\n---\nfixture\n' "
                     "> .agents/skills/probe/SKILL.md",
                 ],
-                "sandboxPolicy": {
-                    "type": "workspaceWrite",
-                    "writableRoots": [str(work), str(skills)],
-                    "networkAccess": True,
-                },
+                "sandboxPolicy": Runtime(settings).sandbox("auto"),
                 "timeoutMs": 10000,
             },
             response_model=CommandExecResponse,
         )
         assert result.exit_code == 0, result.stderr
+        assert (work / "web/contract").read_text() == "contract\n"
         found = client.request(
             "skills/list",
             {"cwds": [str(work)], "forceReload": True},
@@ -227,12 +222,10 @@ async def test_delete_contract(tmp_path):
         await runtime.close()
 
 
-async def test_initial_prompt_contract(tmp_path):
-    import asyncio
+@pytest.fixture
+def model_endpoint():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
-
-    from antares_agent.manifest import empty
 
     requests = []
 
@@ -271,6 +264,18 @@ async def test_initial_prompt_contract(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server_thread = Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join()
+
+
+async def test_initial_prompt_contract(tmp_path, model_endpoint):
+    import asyncio
+
+    base_url, requests = model_endpoint
     settings = Settings(workspace=tmp_path, codex_home=tmp_path / "codex")
     settings.codex_home.mkdir()
     config = runtime_config(settings)
@@ -280,7 +285,7 @@ async def test_initial_prompt_contract(tmp_path):
             *config.config_overrides,
             'model_provider="fixture"',
             'model_providers.fixture.name="Local probe"',
-            f'model_providers.fixture.base_url="http://127.0.0.1:{server.server_port}"',
+            f'model_providers.fixture.base_url="{base_url}"',
             'model_providers.fixture.wire_api="responses"',
             "model_providers.fixture.requires_openai_auth=false",
             "model_providers.fixture.supports_websockets=false",
@@ -303,7 +308,7 @@ async def test_initial_prompt_contract(tmp_path):
                 await asyncio.to_thread(runtime.client.start)
                 await asyncio.to_thread(runtime.client.initialize)
             session, model = await runtime.prepare(session, info["id"], "auto", "INITIAL_PROMPT")
-            turn = await runtime.turn(session, "hello", "auto", None, model, empty(tmp_path))
+            turn = await runtime.turn(session, "hello", "auto", None, model)
             while True:
                 notification = await asyncio.to_thread(
                     runtime.client.next_turn_notification, turn.turn.id
@@ -330,6 +335,3 @@ async def test_initial_prompt_contract(tmp_path):
             ]
     finally:
         await runtime.close()
-        await asyncio.to_thread(server.shutdown)
-        server.server_close()
-        server_thread.join()

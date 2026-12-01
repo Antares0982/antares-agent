@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -28,25 +27,10 @@ TIMEOUT_S = 240
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     root = tmp_path / "agent_work"
-    repo = root / "api"
-    repo.mkdir(parents=True)
-    (repo / "notes.md").write_text("# Notes\n\nnothing yet\n", encoding="utf-8")
-    identity = [
-        "-c",
-        "user.email=t@e.st",
-        "-c",
-        "user.name=t",
-        "-c",
-        "commit.gpgsign=false",
-    ]
-    for args in (["init", "-q"], [*identity, "add", "."], [*identity, "commit", "-qm", "init"]):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-    (root / "workspace.toml").write_text(
-        '[[repo]]\nname = "api"\npath = "api"\n'
-        'description = "笔记仓库。涉及 notes.md 的任务用它。"\n',
-        encoding="utf-8",
-    )
+    for name in ("api", "web"):
+        repo = root / name
+        repo.mkdir(parents=True)
+        (repo / "notes.md").write_text("nothing yet\n", encoding="utf-8")
     return root
 
 
@@ -116,31 +100,25 @@ def drain(client: httpx.Client, thread_id: str, until: str) -> list[dict[str, An
     return frames
 
 
-def test_a_real_turn_edits_a_file_and_reports_a_diff(client: httpx.Client, workspace: Path) -> None:
+def test_shared_workspace_edits(client: httpx.Client, workspace: Path) -> None:
     thread_id = client.post(
         "/v1/threads",
         json={"profile": "auto", "model": os.environ.get("ANTARES_LIVE_MODEL"), "effort": "low"},
     ).json()["thread_id"]
 
-    assert (workspace / ".agent" / "workspace-index.md").exists()
-    assert "workspace-index.md" in (workspace / "AGENTS.md").read_text(encoding="utf-8")
-
     client.post(
         f"/v1/threads/{thread_id}/messages",
-        json={"text": "把 api/notes.md 里的 'nothing yet' 改成 'hello from antares'。直接改。"},
+        json={"text": "把 api/notes.md 和 web/notes.md 都改为一行：hello from antares"},
     )
     frames = drain(client, thread_id, until="idle")
     kinds = [f["type"] for f in frames]
 
     assert "turn.done" in kinds, kinds
     assert "tool.call" in kinds, kinds
-    assert (workspace / "api" / "notes.md").read_text(encoding="utf-8").find(
-        "hello from antares"
-    ) != -1
-
-    diffs = [f["payload"] for f in frames if f["type"] == "diff"]
-    assert diffs and diffs[-1]["repo"] == "api"
-    assert "notes.md" in diffs[-1]["patch"]
+    for name in ("api", "web"):
+        assert "hello from antares" in (workspace / name / "notes.md").read_text(encoding="utf-8")
+    assert "diff" not in kinds
+    assert not (workspace / ".agent" / "workspace-index.md").exists()
 
     done = [f["payload"] for f in frames if f["type"] == "turn.done"][-1]
     assert "cost_usd" not in done

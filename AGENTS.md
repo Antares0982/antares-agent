@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Persistent multi-repository coding agent using `openai-codex==0.159.2`, HTTP/SSE and a separate
+Persistent shared-workspace coding agent using `openai-codex==0.159.2`, HTTP/SSE and a separate
 AMQP relay. Deployment runs on Raspberry Pi; Telegram UI lives in `alice/modules/agent.py`.
 
 ## Commands
@@ -30,7 +30,7 @@ modes, events and transfers.
 - `plan` is native plan collaboration mode with read-only sandbox; `auto` uses workspace-write.
 - Busy mode changes return 409. Root turn completion ends the turn; instruct children to finish first.
 - Persist thread IDs before starting turns. Unsubscribe after turns. Never replay uncertain work.
-- Fixed workspace uses AGENTS.md and .agents/skills. Reload skills each turn and explicitly allow
+- The shared workspace uses AGENTS.md and root .agents/skills. Reload skills each turn and allow
   skill directory writes; reject duplicate names and paths outside the workspace.
 - Shared auth uses a Unix-socket broker in qq-codex-agent. It alone holds/refreshes refresh tokens.
   Clients use external ChatGPT tokens in memory with independent CODEX_HOME and workspaces.

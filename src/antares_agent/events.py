@@ -27,7 +27,6 @@ class EventType(StrEnum):
     TOOL_RESULT = "tool.result"
     AGENT_SPAWN = "agent.spawn"
     AGENT_DONE = "agent.done"
-    DIFF = "diff"
     FILE = "file"
     QUEUED = "queued"
     TURN_DONE = "turn.done"

@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import index
-from . import manifest as manifest_mod
 from . import profiles as profiles_mod
 from .artifacts import Artifacts
 from .config import Settings
@@ -26,6 +24,7 @@ from .events import Event, EventType, ThreadStatus
 from .profiles import Profile
 from .runner import ThreadRunner
 from .runtime import Runtime
+from .skills import check_skills
 from .store import Store, ThreadRow
 
 log = logging.getLogger(__name__)
@@ -67,14 +66,6 @@ class ThreadManager:
         self.activity_lock = asyncio.Lock()
         self.runtime = Runtime(settings)
 
-    def reload_manifest(self) -> manifest_mod.Manifest:
-        """Re-read on every thread creation, so adding a repo needs no restart."""
-        try:
-            return manifest_mod.load(self.settings.workspace)
-        except manifest_mod.ManifestError as exc:
-            log.error("workspace.toml is invalid, continuing without it: %s", exc)
-            return manifest_mod.empty(self.settings.workspace)
-
     # -- lifecycle -------------------------------------------------------
 
     async def create(
@@ -84,8 +75,7 @@ class ThreadManager:
         chat_id: str | None = None,
         effort: str | None = None,
     ) -> ThreadRow:
-        manifest = self.reload_manifest()
-        name = profile_name or manifest.default_profile
+        name = profile_name or self.settings.workspace_options().default_profile
         if name not in self.profiles:
             raise UnknownProfile(name)
         if model is not None or effort is not None:
@@ -94,7 +84,7 @@ class ThreadManager:
             if effort not in info["supported_efforts"]:
                 effort = None
 
-        index.write(manifest)
+        check_skills(self.settings.workspace)
 
         thread_id = "thr_" + secrets.token_hex(6)
         self.store.create_thread(thread_id, name, chat_id, self.store.get_prompt(chat_id))
@@ -181,7 +171,7 @@ class ThreadManager:
             runner = ThreadRunner(
                 thread_id=thread_id,
                 settings=self.settings,
-                manifest=self.reload_manifest(),
+                scratch=self.settings.workspace_options().scratch,
                 profile=profile,
                 event_log=event_log,
                 artifacts=self.artifacts,
@@ -340,7 +330,9 @@ class ThreadManager:
         if not attachments:
             return text
 
-        inbox = self.settings.workspace / runner.manifest.scratch / "inbox" / runner.thread_id
+        inbox = runner.scratch / "inbox" / runner.thread_id
+        if not inbox.resolve().is_relative_to(self.settings.workspace.resolve()):
+            raise ValueError(f"路径超出工作区：{inbox}")
         inbox.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
         images = []

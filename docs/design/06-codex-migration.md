@@ -81,10 +81,15 @@ Telegram `/effort` 展示当前模型支持的级别及“默认（具体级别�
 要求汇总前等待子任务；不模拟 Claude 的后台完成后自动续跑。中断会清空队列；进程崩溃和
 结果不确定的调用不自动重试。
 
-工作区固定，原生指令使用 `AGENTS.md`，技能使用 `.agents/skills/*/SKILL.md`。
-每轮刷新索引、extra skill roots 和 skills/list；工作区与登记仓库的 skills 目录明确加入
-可写根，因此 Agent 可以创建技能，下一轮发现。重复 skill 名和越界符号链接会被拒绝。
-`workspace.toml` 的仓库列表在创建/恢复 runner 时读取；修改列表后新建会话或重启服务。
+所有会话从同一个工作区根目录启动，一轮任务可以操作多个仓库。仓库规范写在适用目录的
+`AGENTS.md`。工作区根目录的 `.agents/skills` 在 auto 模式下可写，每轮用 `skills/list`
+刷新，检查工作区技能重名与路径越界。文件修改通过 Codex 原生 `fileChange` 工具事件呈现。
+轮末的按仓 Git 扫描已移除，历史 `diff` 事件仍可回放。
+
+`workspace.toml` 可省略。`[workspace]` 中的 `default_profile` 决定新会话的默认模式，
+`scratch` 决定会话附件的 inbox 和 outbox 位置，默认是工作区下的 `.agent`。
+旧配置中的 `[[repo]]` 和 `[[relation]]` 会被忽略。服务启动时从根 `AGENTS.md`
+移除旧版本自动添加的索引指针。旧索引文件仅作为历史文件保留。
 
 ## 认证隔离
 
@@ -144,7 +149,7 @@ nix flake update --flake ./hosts/rpi5 qq-codex-agent
      /home/agent/app/.venv/bin/antares-agent --migrate-workspace
    ```
 
-   预览无冲突后追加 `--apply`。迁移范围为工作区根与 workspace.toml 登记仓库的
+   预览无冲突后追加 `--apply`。迁移范围为工作区根目录的
    `CLAUDE.md` 和 `.claude/skills`；先备份到 `.agent/migrations/<时间>/`，再移动到原生路径。
    已有 AGENTS.md/同名技能时全部停止，不覆盖也不自动合并。嵌套目录的额外 CLAUDE.md、
    Claude settings/hooks/插件配置需要人工评估，不作为 Codex 配置加载。

@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import logging
 import os
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class WorkspaceOptions:
+    scratch: Path
+    default_profile: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -56,9 +64,25 @@ class Settings:
             raise ValueError("并发数和事件缓冲必须大于零")
         return result
 
-    @property
-    def manifest_path(self) -> Path:
-        return self.workspace / "workspace.toml"
+    def workspace_options(self) -> WorkspaceOptions:
+        defaults = WorkspaceOptions(self.workspace / ".agent")
+        try:
+            with (self.workspace / "workspace.toml").open("rb") as stream:
+                options = tomllib.load(stream).get("workspace", {})
+            if not isinstance(options, dict):
+                raise ValueError("[workspace] 必须是表")
+            scratch = Path(str(options.get("scratch", ".agent")))
+            directory = self.workspace / scratch
+            if scratch.is_absolute() or not directory.resolve().is_relative_to(
+                self.workspace.resolve()
+            ):
+                raise ValueError("workspace.scratch 必须位于工作区内")
+            return WorkspaceOptions(directory, str(options.get("default_profile", "auto")))
+        except FileNotFoundError:
+            return defaults
+        except ValueError as exc:
+            logging.getLogger(__name__).error("workspace.toml 无效，使用默认设置：%s", exc)
+            return defaults
 
     @property
     def artifact_path(self) -> Path:
