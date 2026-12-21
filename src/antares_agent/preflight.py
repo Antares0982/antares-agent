@@ -43,7 +43,7 @@ def check_requirements(path=Path("/etc/codex/requirements.toml")):
 
 def check_sandbox(settings):
     prepare_home(settings)
-    if settings.auth_socket:
+    if settings.auth_socket or settings.mail_control_socket:
         check_requirements()
     binary = str(settings.cli_path or bundled_codex_path())
     with ExitStack() as stack:
@@ -57,10 +57,18 @@ def check_sandbox(settings):
             "writableRoots": [directory, str(skills)],
         }
         denied = [settings.db_path, settings.profiles_dir, settings.codex_home / "auth.json"]
+        denied_sockets = []
         if settings.auth_socket:
             if not settings.auth_socket.is_socket():
                 raise ValueError("认证 socket 尚未就绪")
             denied.append(settings.auth_socket)
+            denied_sockets.append(str(settings.auth_socket))
+        if settings.mail_control_socket:
+            if not settings.mail_control_socket.is_socket():
+                raise ValueError("邮件控制 socket 尚未就绪")
+            denied.append(settings.mail_control_socket)
+            denied_sockets.append(str(settings.mail_control_socket))
+        if denied_sockets:
             for parent in (settings.db_path.parent, settings.codex_home):
                 parent.mkdir(parents=True, exist_ok=True)
                 canary = stack.enter_context(
@@ -75,17 +83,19 @@ Path('probe').write_text('ok')
 Path('.agents/skills/probe').write_text('ok')
 for path in json.loads(sys.argv[2]):
     assert Path(path).read_bytes(), path
-if sys.argv[1]:
+sockets = json.loads(sys.argv[1])
+if sockets:
     for path in sys.argv[3:]:
         assert not os.access(path, os.R_OK), path
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(1)
-        try:
-            connection.connect(sys.argv[1])
-        except OSError:
-            pass
-        else:
-            raise RuntimeError('认证 socket 未隔离')
+    for target in sockets:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(1)
+            try:
+                connection.connect(target)
+            except OSError:
+                pass
+            else:
+                raise RuntimeError(f'控制 socket 未隔离：{target}')
 """
         readable = []
         config = runtime_config(settings)
@@ -130,7 +140,7 @@ if sys.argv[1]:
                 sys.executable,
                 "-c",
                 probe,
-                str(settings.auth_socket or ""),
+                json.dumps(denied_sockets),
                 json.dumps(readable),
                 *map(str, denied),
             ]

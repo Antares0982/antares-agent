@@ -47,13 +47,15 @@ def client(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
             self.thread_id = thread_id
             self.scratch = settings.workspace / ".agent"
             self.sent: list[str] = []
+            self.caps: list[tuple[str, ...]] = []
             self.busy = False
             self.mode: str | None = None
             self.interrupts = 0
             self.translator = type("T", (), {"background_tasks": set()})()
 
-        async def send(self, text: str) -> int | None:
+        async def send(self, text: str, capabilities: Any = ()) -> int | None:
             self.sent.append(text)
+            self.caps.append(tuple(capabilities))
             return None
 
         async def interrupt(self) -> None:
@@ -607,3 +609,60 @@ def test_effort_and_prompt(client, settings, monkeypatch):
     assert reopened.get_thread(tid).effort is None
     assert reopened.get_thread(tid).prompt == "偏好甲\n多行"
     reopened.close()
+
+
+def test_reports_and_capabilities(client: TestClient, settings: Settings) -> None:
+    thread_id = new_thread(client)
+    res = client.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"text": "检查邮箱", "capabilities": ["mail"]},
+    )
+    assert res.status_code == 202
+    assert client.started[-1].caps == [("mail",)]
+    assert (
+        client.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"text": "bad", "capabilities": ["shell"]},
+        ).status_code
+        == 422
+    )
+
+    created = client.post(
+        "/v1/reports",
+        json={"topic": "mail_scan", "title": "每日邮件扫描", "text": "请扫描这封邮件"},
+    )
+    assert created.status_code == 202
+    report = created.json()
+    report_id = report["report_id"]
+    report_thread = report["thread_id"]
+    assert report["state"] == "running"
+    assert client.post(f"/v1/reports/{report_id}/ack").status_code == 404
+    assert client.get(f"/v1/reports/{report_id}").json()["thread_id"] == report_thread
+    assert all(t["thread_id"] != report_thread for t in client.get("/v1/threads").json()["threads"])
+    assert (
+        client.post(f"/v1/threads/{report_thread}/messages", json={"text": "追问"}).status_code
+        == 409
+    )
+
+    store = client.app.state.store
+    store.finish_report(report_id, "ok", "发现 1 封钓鱼邮件", "")
+    pending = client.get("/v1/reports/pending").json()["reports"]
+    assert len(pending) == 1 and pending[0]["report_id"] == report_id
+    assert pending[0]["text"] == "发现 1 封钓鱼邮件"
+    assert client.post(f"/v1/reports/{report_id}/ack").status_code == 200
+    assert client.get("/v1/reports/pending").json()["reports"] == []
+    assert client.post("/v1/reports/rep_missing/ack").status_code == 404
+
+
+def test_startup_recovers_running_reports(settings: Settings, monkeypatch: pytest.MonkeyPatch):
+    store = Store(settings.db_path)
+    store.create_thread("thr_rep", "readonly", None, "", interactive=False)
+    store.create_report("rep_1", "thr_rep", "mail_scan", "每日邮件扫描")
+    store.close()
+    monkeypatch.setattr(api_mod.preflight, "run", lambda s: preflight.PreflightReport(ok=True))
+    with TestClient(api_mod.create_app(settings)) as fresh:
+        pending = fresh.get("/v1/reports/pending").json()["reports"]
+    assert len(pending) == 1
+    assert pending[0]["report_id"] == "rep_1"
+    assert pending[0]["status"] == "error"
+    assert "重启" in pending[0]["error"]

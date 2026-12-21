@@ -94,11 +94,25 @@ class NewMessage(BaseModel):
     text: str = ""
     attachments: list[AttachmentIn | ArtifactIn] = Field(default_factory=list, max_length=10)
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    capabilities: list[Literal["mail"]] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def _not_empty(self) -> NewMessage:
         if not self.text.strip() and not self.attachments:
             raise ValueError("需要 text 或 attachments")
+        return self
+
+
+class NewReport(ModelChange, EffortChange):
+    topic: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_.-]+$")
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=200_000)
+    chat_id: str | None = Field(default=None, pattern=r"^-?[1-9][0-9]*$", max_length=32)
+
+    @model_validator(mode="after")
+    def _not_blank(self) -> NewReport:
+        if not self.text.strip():
+            raise ValueError("报告任务内容不能为空")
         return self
 
 
@@ -339,8 +353,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/v1/threads/{thread_id}/messages", status_code=202)
     async def post_message(thread_id: str, body: NewMessage, request: Request) -> dict[str, Any]:
         mgr = manager(request)
-        if mgr.store.get_thread(thread_id) is None:
+        row = mgr.store.get_thread(thread_id)
+        if row is None:
             raise HTTPException(404, "会话不存在")
+        if not row.interactive:
+            raise HTTPException(409, "一次性报告会话不支持继续回复")
         fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
         if body.request_id and (previous := mgr.store.request(body.request_id)):
             if previous["thread"] != thread_id or previous["fingerprint"] != fingerprint:
@@ -359,11 +376,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(422, str(exc)) from exc
         if body.request_id:
             mgr.store.begin_request(body.request_id, thread_id, fingerprint)
-        position = await mgr.send(thread_id, body.text, attachments)
+        position = await mgr.send(thread_id, body.text, attachments, body.capabilities)
         result = {"status": "queued" if position else "accepted", "position": position}
         if body.request_id:
             mgr.store.finish_request(body.request_id, result)
         return result
+
+    # -- reports ---------------------------------------------------------
+
+    @app.post("/v1/reports", status_code=202)
+    async def create_report(body: NewReport, request: Request) -> dict[str, Any]:
+        try:
+            return await manager(request).create_report(
+                body.topic,
+                body.title,
+                body.text,
+                model=body.model,
+                effort=body.effort,
+                chat_id=body.chat_id,
+            )
+        except UnknownModel as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ModelsUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except SkillError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/v1/reports/pending")
+    async def pending_reports(request: Request) -> dict[str, Any]:
+        return {"reports": manager(request).store.pending_reports()}
+
+    @app.get("/v1/reports/{report_id}")
+    async def get_report(report_id: str, request: Request) -> dict[str, Any]:
+        row = manager(request).store.get_report(report_id)
+        if row is None:
+            raise HTTPException(404, "报告不存在")
+        return row
+
+    @app.post("/v1/reports/{report_id}/ack")
+    async def ack_report(report_id: str, request: Request) -> dict[str, str]:
+        if not manager(request).store.ack_report(report_id):
+            raise HTTPException(404, "报告不存在")
+        return {"status": "delivered"}
 
     @app.post("/v1/threads/{thread_id}/interrupt")
     async def interrupt(thread_id: str, request: Request) -> dict[str, str]:

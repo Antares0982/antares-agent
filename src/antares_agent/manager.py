@@ -15,13 +15,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from . import profiles as profiles_mod
 from .artifacts import Artifacts
 from .config import Settings
 from .eventlog import EventLog
 from .events import Event, EventType, ThreadStatus
-from .profiles import Profile
+from .mail import MailClient
+from .profiles import READONLY, Profile
 from .runner import ThreadRunner
 from .runtime import Runtime
 from .skills import check_skills
@@ -65,6 +67,10 @@ class ThreadManager:
         self._lock = asyncio.Lock()
         self.activity_lock = asyncio.Lock()
         self.runtime = Runtime(settings)
+        self.mail = (
+            MailClient(settings.mail_control_socket) if settings.mail_control_socket else None
+        )
+        self._cleanups: set[asyncio.Task[Any]] = set()
 
     # -- lifecycle -------------------------------------------------------
 
@@ -95,6 +101,52 @@ class ThreadManager:
             effort=effort,
         )
         row = self.store.get_thread(thread_id)
+        assert row is not None
+        return row
+
+    async def create_report(
+        self,
+        topic: str,
+        title: str,
+        text: str,
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+        chat_id: str | None = None,
+    ) -> dict[str, Any]:
+        if model is not None or effort is not None:
+            info = await self.model_info(model)
+            model = info["id"]
+            if effort not in info["supported_efforts"]:
+                effort = None
+
+        check_skills(self.settings.workspace)
+
+        thread_id = "thr_" + secrets.token_hex(6)
+        report_id = "rep_" + secrets.token_hex(8)
+        self.store.create_thread(thread_id, READONLY.name, None, "", interactive=False)
+        self.store.touch(
+            thread_id,
+            permission_mode=READONLY.permission_mode,
+            model=model,
+            effort=effort,
+        )
+        self.store.create_report(report_id, thread_id, topic, title, chat_id)
+
+        def finish(status: str, body: str, error: str) -> None:
+            self.store.finish_report(report_id, status, body, error)
+            task = asyncio.create_task(self.close_thread(thread_id))
+            self._cleanups.add(task)
+            task.add_done_callback(self._cleanups.discard)
+
+        try:
+            runner = await self.runner(thread_id)
+            runner.on_finish = finish
+            await runner.send(text)
+        except Exception as exc:
+            self.store.finish_report(report_id, "error", "", str(exc))
+            raise
+        row = self.store.get_report(report_id)
         assert row is not None
         return row
 
@@ -149,7 +201,11 @@ class ThreadManager:
 
             await self._evict_if_needed()
 
-            profile = self.profiles.get(row.profile) or Profile(name=row.profile)
+            profile = (
+                READONLY
+                if row.profile == READONLY.name
+                else (self.profiles.get(row.profile) or Profile(name=row.profile))
+            )
             event_log = self._logs.get(thread_id)
             if event_log is None:
                 event_log = EventLog(
@@ -177,6 +233,8 @@ class ThreadManager:
                 artifacts=self.artifacts,
                 runtime=self.runtime,
                 prompt=row.prompt,
+                interactive=row.interactive,
+                mail=self.mail,
                 persist=lambda state: self.store.touch(
                     state.thread_id,
                     session_id=state.session_id,
@@ -302,6 +360,10 @@ class ThreadManager:
             await asyncio.sleep(3600)
 
     async def shutdown(self) -> None:
+        for task in list(self._cleanups):
+            task.cancel()
+        if self._cleanups:
+            await asyncio.gather(*self._cleanups, return_exceptions=True)
         for thread_id in list(self._live):
             with contextlib.suppress(Exception):
                 await self.close_thread(thread_id)
@@ -311,11 +373,22 @@ class ThreadManager:
     # -- input -----------------------------------------------------------
 
     async def send(
-        self, thread_id: str, text: str, attachments: Sequence[Attachment] = ()
+        self,
+        thread_id: str,
+        text: str,
+        attachments: Sequence[Attachment] = (),
+        capabilities: Sequence[str] = (),
     ) -> int | None:
+        row = self.store.get_thread(thread_id)
+        if row is not None and not row.interactive:
+            raise ValueError("一次性报告会话不支持继续回复")
         runner = await self.runner(thread_id)
         prompt = await asyncio.to_thread(self._stash, runner, text, attachments)
-        position = await runner.send(prompt)
+        position = (
+            await runner.send(prompt, capabilities=capabilities)
+            if capabilities
+            else await runner.send(prompt)
+        )
         self.store.touch(
             thread_id,
             session_id=runner.state.session_id,
@@ -387,6 +460,7 @@ class ThreadManager:
                     "message": "进程重启，消息交接结果不确定；请检查会话后重新发送。",
                 },
             )
+        self.store.interrupt_reports()
         self.artifacts.cleanup()
         recovered: list[str] = []
         for row in self.store.active_threads():

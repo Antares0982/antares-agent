@@ -62,6 +62,7 @@ QUEUE_MAX_LEN = int(os.environ.get("QUEUE_MAX_LEN", 5000))
 THREAD_BOUND = "relay.thread_bound"
 THREAD_LIST = "relay.thread_list"
 CMD_FAILED = "relay.cmd_failed"
+REPORT = "relay.report"
 #: Announced once per start. The relay is bound to the agent's lifetime, so
 #: this is also the agent's "I restarted" -- which the bot cannot otherwise
 #: notice, and needs to, because a restart is exactly when the agent has
@@ -81,6 +82,7 @@ class Relay:
     #: Pause before re-opening a dropped stream. Reconnecting immediately would
     #: spin against whatever caused the drop.
     _retry_delay = 3.0
+    _report_interval = 5.0
 
     def __init__(self, http: httpx.AsyncClient) -> None:
         self.transfers = None
@@ -109,7 +111,7 @@ class Relay:
         )
         connection = await aio_pika.connect_robust(**kwargs)
         async with connection:
-            channel = await connection.channel()
+            channel = await connection.channel(on_return_raises=True)
             # One in flight at a time: commands for a thread are ordered, and
             # dispatching two `message` ops concurrently would race the queue
             # position the user is told about.
@@ -136,7 +138,27 @@ class Relay:
             # After consume, so the resume commands this provokes arrive at a
             # relay that can already answer them.
             await self._publish(ONLINE, {})
-            await asyncio.Future()
+            await self._report_loop()
+
+    async def deliver_reports(self) -> int:
+        data = await self._get("/v1/reports/pending")
+        delivered = 0
+        for item in data.get("reports", []):
+            await self._publish(REPORT, item)
+            await self._post(f"/v1/reports/{item['report_id']}/ack", {})
+            log.info("Published report %s to AMQP", item["report_id"])
+            delivered += 1
+        return delivered
+
+    async def _report_loop(self) -> None:
+        while True:
+            try:
+                await self.deliver_reports()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("report delivery failed: %s", exc)
+            await asyncio.sleep(self._report_interval)
 
     async def _await_api(self) -> None:
         """Block until the agent answers, so `online` means what it says."""
@@ -302,6 +324,9 @@ class Relay:
                         "text": cmd.get("text", ""),
                         "attachments": cmd.get("attachments") or [],
                         **({"request_id": cmd["request_id"]} if "request_id" in cmd else {}),
+                        **(
+                            {"capabilities": cmd["capabilities"]} if cmd.get("capabilities") else {}
+                        ),
                     },
                     chat_id=chat,
                 )

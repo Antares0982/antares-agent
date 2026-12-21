@@ -180,8 +180,8 @@ class Runtime:
             response_model=SkillsListResponse,
         )
 
-    def sandbox(self, mode):
-        if mode == "plan":
+    def sandbox(self, mode, extra_roots=()):
+        if mode in {"plan", "readonly"}:
             return {"type": "readOnly"}
         return {
             "type": "workspaceWrite",
@@ -189,6 +189,7 @@ class Runtime:
             "writableRoots": [
                 str(self.settings.workspace),
                 str(skill_root(self.settings.workspace)),
+                *map(str, extra_roots),
             ],
         }
 
@@ -196,7 +197,7 @@ class Runtime:
         client = await self.start()
         options = {
             "cwd": str(self.settings.workspace),
-            "sandbox": "read-only" if mode == "plan" else "workspace-write",
+            "sandbox": "read-only" if mode in {"plan", "readonly"} else "workspace-write",
             "approvalPolicy": "on-request",
             "approvalsReviewer": "auto_review",
             # Restore initial instructions after compaction and restart.
@@ -213,7 +214,7 @@ class Runtime:
         self.default_model = result.model
         return result.thread.id, model or result.model
 
-    async def turn(self, session, inputs, mode, effort, model):
+    async def turn(self, session, inputs, mode, effort, model, extra_roots=()):
         client = await self.start()
         self.usage.pop(session, None)
         info = next((item for item in await self.models() if item["id"] == model), None)
@@ -225,7 +226,7 @@ class Runtime:
             "model": model,
             "approvalPolicy": "on-request",
             "approvalsReviewer": "auto_review",
-            "sandboxPolicy": self.sandbox(mode),
+            "sandboxPolicy": self.sandbox(mode, extra_roots),
             "collaborationMode": {
                 "mode": "plan" if mode == "plan" else "default",
                 "settings": {

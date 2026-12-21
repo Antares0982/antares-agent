@@ -19,6 +19,7 @@ class Settings:
     cli_path: Path | None = None
     codex_home: Path = field(default_factory=lambda: Path("~/.codex-antares").expanduser())
     auth_socket: Path | None = None
+    mail_control_socket: Path | None = None
     resources_dir: Path | None = None
     host: str = "127.0.0.1"
     port: int = 60001
@@ -54,6 +55,7 @@ class Settings:
                 "cli_path",
                 "socket_path",
                 "auth_socket",
+                "mail_control_socket",
                 "resources_dir",
             }:
                 values[name] = Path(raw).expanduser()

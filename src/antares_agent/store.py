@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS threads (
     permission_mode TEXT NOT NULL DEFAULT '',
     model          TEXT,
     chat_id        TEXT,
-    deleted        INTEGER NOT NULL DEFAULT 0
+    deleted        INTEGER NOT NULL DEFAULT 0,
+    interactive    INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -50,6 +51,20 @@ CREATE TABLE IF NOT EXISTS events (
     ts        TEXT    NOT NULL,
     payload   TEXT    NOT NULL,
     PRIMARY KEY (thread_id, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS reports (
+    report_id    TEXT PRIMARY KEY,
+    thread_id    TEXT NOT NULL,
+    topic        TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    chat_id      TEXT,
+    state        TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT '',
+    text         TEXT NOT NULL DEFAULT '',
+    error        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    delivered_at TEXT
 );
 """
 
@@ -71,6 +86,7 @@ class ThreadRow:
     chat_id: str | None = None
     effort: str | None = None
     prompt: str = ""
+    interactive: bool = True
 
 
 class Store:
@@ -94,11 +110,15 @@ class Store:
             self._db.execute("ALTER TABLE threads ADD COLUMN prompt TEXT NOT NULL DEFAULT ''")
         if "effort" not in columns:
             self._db.execute("ALTER TABLE threads ADD COLUMN effort TEXT")
+        if "interactive" not in columns:
+            self._db.execute(
+                "ALTER TABLE threads ADD COLUMN interactive INTEGER NOT NULL DEFAULT 1"
+            )
         self._db.execute(
             "UPDATE threads SET profile=CASE profile "
             "WHEN 'quick' THEN 'auto' WHEN 'deep' THEN 'plan' "
             "ELSE CASE WHEN permission_mode='plan' THEN 'plan' ELSE 'auto' END END "
-            "WHERE profile NOT IN ('auto','plan')"
+            "WHERE profile NOT IN ('auto','plan','readonly')"
         )
         self._db.commit()
 
@@ -162,16 +182,31 @@ class Store:
     # -- threads ---------------------------------------------------------
 
     def create_thread(
-        self, thread_id: str, profile: str, chat_id: str | None = None, prompt: str = ""
+        self,
+        thread_id: str,
+        profile: str,
+        chat_id: str | None = None,
+        prompt: str = "",
+        interactive: bool = True,
     ) -> ThreadRow:
         now = _now()
         self._db.execute(
             "INSERT INTO threads (thread_id, profile, session_id, summary, created_at, "
-            "last_active_at, chat_id, prompt) VALUES (?, ?, NULL, '', ?, ?, ?, ?)",
-            (thread_id, profile, now, now, chat_id, prompt),
+            "last_active_at, chat_id, prompt, interactive) VALUES (?, ?, NULL, '', ?, ?, ?, ?, ?)",
+            (thread_id, profile, now, now, chat_id, prompt, int(interactive)),
         )
         self._db.commit()
-        return ThreadRow(thread_id, profile, None, "", now, now, chat_id=chat_id, prompt=prompt)
+        return ThreadRow(
+            thread_id,
+            profile,
+            None,
+            "",
+            now,
+            now,
+            chat_id=chat_id,
+            prompt=prompt,
+            interactive=interactive,
+        )
 
     def get_thread(self, thread_id: str) -> ThreadRow | None:
         row = self._db.execute(
@@ -179,11 +214,13 @@ class Store:
         ).fetchone()
         return _row(row) if row else None
 
-    def list_threads(self, limit: int = 100, chat_id: str | None = None) -> list[ThreadRow]:
+    def list_threads(
+        self, limit: int = 100, chat_id: str | None = None, interactive: bool = True
+    ) -> list[ThreadRow]:
         rows = self._db.execute(
-            "SELECT * FROM threads WHERE deleted = 0 AND chat_id IS ? "
+            "SELECT * FROM threads WHERE deleted = 0 AND chat_id IS ? AND interactive = ? "
             "ORDER BY last_active_at DESC LIMIT ?",
-            (chat_id, limit),
+            (chat_id, int(interactive), limit),
         ).fetchall()
         return [_row(r) for r in rows]
 
@@ -247,7 +284,64 @@ class Store:
         with self._db:
             self._db.execute("DELETE FROM events WHERE thread_id=?", (thread_id,))
             self._db.execute("DELETE FROM requests WHERE thread=?", (thread_id,))
+            self._db.execute(
+                "DELETE FROM reports WHERE thread_id=? AND state='delivered'", (thread_id,)
+            )
             self._db.execute("DELETE FROM threads WHERE thread_id=?", (thread_id,))
+
+    # -- reports ---------------------------------------------------------
+
+    def create_report(
+        self,
+        report_id: str,
+        thread_id: str,
+        topic: str,
+        title: str,
+        chat_id: str | None = None,
+    ) -> dict:
+        now = _now()
+        self._db.execute(
+            "INSERT INTO reports (report_id, thread_id, topic, title, chat_id, state, "
+            "created_at) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+            (report_id, thread_id, topic, title, chat_id, now),
+        )
+        self._db.commit()
+        return self.get_report(report_id) or {}
+
+    def get_report(self, report_id: str) -> dict | None:
+        row = self._db.execute("SELECT * FROM reports WHERE report_id=?", (report_id,)).fetchone()
+        return dict(row) if row else None
+
+    def finish_report(self, report_id: str, status: str, text: str = "", error: str = "") -> None:
+        self._db.execute(
+            "UPDATE reports SET state='pending', status=?, text=?, error=? "
+            "WHERE report_id=? AND state='running'",
+            (status, text, error, report_id),
+        )
+        self._db.commit()
+
+    def pending_reports(self, limit: int = 50) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT * FROM reports WHERE state='pending' ORDER BY created_at LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def ack_report(self, report_id: str) -> bool:
+        cursor = self._db.execute(
+            "UPDATE reports SET state='delivered', delivered_at=? "
+            "WHERE report_id=? AND state='pending'",
+            (_now(), report_id),
+        )
+        self._db.commit()
+        return cursor.rowcount > 0
+
+    def interrupt_reports(self) -> None:
+        self._db.execute(
+            "UPDATE reports SET state='pending', status='error', "
+            "error='服务重启中断了扫描任务，未自动重试。' WHERE state='running'"
+        )
+        self._db.commit()
 
     # -- events ----------------------------------------------------------
 
@@ -307,4 +401,5 @@ def _row(row: sqlite3.Row) -> ThreadRow:
         chat_id=row["chat_id"],
         effort=row["effort"],
         prompt=row["prompt"],
+        interactive=bool(row["interactive"]),
     )

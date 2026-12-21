@@ -32,8 +32,9 @@ class FakeRuntime:
         self.prepared_model = profile
         return session or "codex-session", profile or "fixture-model"
 
-    async def turn(self, session, inputs, mode, profile, model):
+    async def turn(self, session, inputs, mode, profile, model, extra_roots=()):
         self.sent.append((inputs, mode))
+        self.extra_roots = tuple(extra_roots)
         return SimpleNamespace(turn=SimpleNamespace(id=f"turn-{len(self.sent)}"))
 
     def turn_steer(self, session, turn, inputs):
@@ -317,5 +318,88 @@ async def test_initial_prompt(tmp_path):
     assert revived.prompt == "PROMPT_ALPHA"
     fresh = await manager.create(chat_id="7")
     assert fresh.prompt == ""
+    await manager.shutdown()
+    store.close()
+
+
+async def test_mail_capability_isolation(tmp_path):
+    from antares_agent.mail import MailSession
+
+    opened = []
+    closed = []
+
+    class FakeMail:
+        def open(self, thread_id):
+            session_id = f"sess_{len(opened) + 1}"
+            directory = tmp_path / session_id
+            directory.mkdir()
+            opened.append((thread_id, session_id))
+            return MailSession(session_id, directory)
+
+        def close(self, session_id):
+            closed.append(session_id)
+
+    settings = Settings(workspace=tmp_path, db_path=tmp_path / "db", require_sandbox=False)
+    runtime = FakeRuntime()
+    runner = ThreadRunner(
+        "thr_mail",
+        settings,
+        tmp_path / ".agent",
+        Profile("auto"),
+        runtime=runtime,
+        mail=FakeMail(),
+    )
+    await runner.start()
+    await runner.send("查收邮件", capabilities=("mail",))
+    await wait_for(lambda: runner._turn_id is not None)
+    assert opened == [("thr_mail", "sess_1")]
+    assert runtime.extra_roots == (str(tmp_path / "sess_1"),)
+    assert f"MAILCTL_SESSION={tmp_path / 'sess_1'}" in runtime.prepared_instructions
+    # Different capabilities require separate turns.
+    assert await runner.send("普通聊天") == 1
+    assert not runtime.steered
+    runtime.finish()
+    await wait_for(lambda: len(runtime.sent) == 2)
+    assert closed == ["sess_1"]
+    assert runtime.extra_roots == ()
+    assert "MAILCTL_SESSION=" not in runtime.prepared_instructions
+    runtime.finish()
+    await runner._pump
+    assert len(opened) == 1
+    await runner.close()
+
+
+async def test_report_runner_readonly_outcome(tmp_path):
+    from antares_agent.manager import ThreadManager
+    from antares_agent.store import Store
+
+    settings = Settings(workspace=tmp_path, db_path=tmp_path / "db", require_sandbox=False)
+    store = Store(settings.db_path)
+    manager = ThreadManager(settings, store)
+    runtime = FakeRuntime()
+    manager.runtime = runtime
+    report = await manager.create_report("mail_scan", "每日邮件扫描", "请扫描")
+    await wait_for(lambda: len(runtime.sent) == 1)
+    assert runtime.sent == [("请扫描", "readonly")]
+    assert "OUTBOX" not in runtime.prepared_instructions
+    runtime.messages.put(
+        SimpleNamespace(
+            method="item/completed",
+            payload={"item": {"id": "m0", "type": "agentMessage", "text": "分析中"}},
+        )
+    )
+    runtime.messages.put(
+        SimpleNamespace(
+            method="item/completed",
+            payload={"item": {"id": "m1", "type": "agentMessage", "text": "扫描结果：无风险"}},
+        )
+    )
+    runtime.finish()
+    await wait_for(lambda: bool(store.pending_reports()))
+    pending = store.pending_reports()
+    assert len(pending) == 1
+    assert pending[0]["report_id"] == report["report_id"]
+    assert pending[0]["status"] == "ok"
+    assert pending[0]["text"] == "扫描结果：无风险"
     await manager.shutdown()
     store.close()

@@ -557,3 +557,64 @@ async def test_settings_commands():
             {"chat_id": "7", "text": command.get("text", "stored")},
         )
         assert calls[-1][0] == "/v1/chats/7/prompt"
+
+
+async def test_message_forwards_capabilities_and_delivers_reports() -> None:
+    posted: list[dict[str, Any]] = []
+    acked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/messages"):
+            posted.append(json.loads(request.content))
+            return httpx.Response(202, json={"status": "accepted", "position": None})
+        if request.url.path == "/v1/reports/pending":
+            return httpx.Response(
+                200,
+                json={
+                    "reports": [
+                        {
+                            "report_id": "rep_1",
+                            "thread_id": "thr_r",
+                            "topic": "mail_scan",
+                            "title": "每日邮件扫描",
+                            "status": "ok",
+                            "text": "扫描完成",
+                            "error": "",
+                        }
+                    ]
+                },
+            )
+        if request.method == "POST" and request.url.path.endswith("/ack"):
+            acked.append(request.url.path)
+            return httpx.Response(200, json={"status": "delivered"})
+        if request.url.path.endswith("/events"):
+            return httpx.Response(200, content=sse([event(3, "thread.status", status="idle")]))
+        return httpx.Response(200, json={"status": "busy", "last_event_id": 2})
+
+    relay = relay_over(handler)
+    await relay._dispatch(
+        {
+            "op": "message",
+            "chat_id": "7",
+            "thread_id": "thr_x",
+            "text": "看邮箱",
+            "capabilities": ["mail"],
+            "after": 2,
+        }
+    )
+    await relay._followers["thr_x"]
+    assert posted == [{"text": "看邮箱", "attachments": [], "capabilities": ["mail"]}]
+    assert await relay.deliver_reports() == 1
+    assert acked == ["/v1/reports/rep_1/ack"]
+    assert relay.published[-1] == (
+        "relay.report",
+        {
+            "report_id": "rep_1",
+            "thread_id": "thr_r",
+            "topic": "mail_scan",
+            "title": "每日邮件扫描",
+            "status": "ok",
+            "text": "扫描完成",
+            "error": "",
+        },
+    )
