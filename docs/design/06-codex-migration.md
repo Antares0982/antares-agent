@@ -12,7 +12,7 @@
 资源目录的实际路径，工具可以读取它们；生产资源目录位于工作区与临时目录以外，只读。
 工作区 .agents/skills 的写入权限不变。已有资源首次启动搬迁，目标冲突时停止且不覆盖。
 
-CODEX_HOME/tmp/arg0 只读挂载为空目录，避免生成落在私有目录中的必读辅助入口。
+CODEX_HOME/tmp/arg0-linux 只读挂载为空目录，避免生成落在私有目录中的必读辅助入口。
 官方 runtime 会使用自身可执行文件继续执行；PATH aliases 的只读警告在此布局下是预期
 现象。实际 CLI/app-server 沙箱、thread 创建、技能发现、资源读取、私有状态拒读以及
 认证 socket 无法连接均由启动自检验证，不允许忽略自检失败。
@@ -24,7 +24,7 @@ Antares 的 systemd `MemoryDenyWriteExecute` 关闭：真实模型工具调用�
 
 ## 运行时
 
-Python SDK 与 CLI 均锁定 `openai-codex==0.159.2`。每个服务运行一个 app-server，
+Python SDK 与 CLI 均锁定 `openai-codex==0.170.0`。每个服务运行一个 app-server，
 Antares 最多同时执行六个任务；同一会话后续消息通过 `turn/steer` 注入当前 turn。
 等待执行名额、启动和收尾期间暂存消息，turn 就绪后立即按序 steering；若服务端明确
 返回 `no active turn to steer`，保留消息到下一轮，交接结果不确定时不自动重放。
@@ -127,10 +127,16 @@ Unix socket 只返回 access token、账户 ID、套餐及令牌版本；refresh
 先发布 qq-codex-agent、antares-agent 和 alice 的对应版本，再更新 Nix 的 RPi input：
 
 ```sh
-nix flake update --flake ./hosts/rpi5 qq-codex-agent
+nix flake update --flake ./hosts/rpi5 antares-agent qq-codex-agent
 ```
 
-本地验证可使用 qq-codex-agent 的源码覆盖；不要把本机绝对路径写进正式 flake.lock。
+日常更新只需发布有变更的应用并更新对应 input。Antares 的 API 和 relay 由同一个
+flake 包提供，依赖由 uv.lock 锁定。服务启动直接执行 Nix store 中的程序。
+每日邮件扫描通过 `POST /v1/reports` 创建只读任务。relay 取出待发报告，
+RabbitMQ 确认发布后才标记为 delivered。Telegram 发送结果以 alice 的
+`AGENT_REPORTS` 记录为准，两端使用同一个 report_id。
+
+本地验证可使用对应应用的源码覆盖；不要把本机绝对路径写进正式 flake.lock。
 新文件必须加入 Git 后，Git flake 才能包含它们。只在匹配架构的 RPi 上构建/切换系统。
 迁移过程中停止消息入口和有关服务，不接受新任务。以下命令均在对应主机执行。
 
@@ -145,8 +151,8 @@ nix flake update --flake ./hosts/rpi5 qq-codex-agent
 4. 使用新 Antares 环境，先预览工作区迁移：
 
    ```sh
-   sudo -u agent env ANTARES_WORKSPACE=/home/agent/agent_work \
-     /home/agent/app/.venv/bin/antares-agent --migrate-workspace
+   agent=$(nix eval --raw ./hosts/rpi5#nixosConfigurations.rpi5.config.systemd.services.antares-agent.serviceConfig.ExecStart)
+   sudo -u agent env ANTARES_WORKSPACE=/home/agent/agent_work "$agent" --migrate-workspace
    ```
 
    预览无冲突后追加 `--apply`。迁移范围为工作区根目录的

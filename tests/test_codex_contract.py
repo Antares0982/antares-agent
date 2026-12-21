@@ -132,7 +132,7 @@ def test_managed_sandbox(tmp_path):
     work.mkdir()
     home = tmp_path / "codex"
     home.mkdir()
-    helpers = home / "tmp" / "arg0"
+    helpers = home / "tmp" / "arg0-linux"
     helpers.mkdir(parents=True)
     resources = tmp_path / "resources"
     state = tmp_path / "state"
@@ -140,16 +140,21 @@ def test_managed_sandbox(tmp_path):
     auth_dir = tmp_path / "auth"
     auth_dir.mkdir()
     auth = auth_dir / "auth.sock"
+    mail_dir = tmp_path / "mail-control"
+    mail_dir.mkdir()
+    mail = mail_dir / "control.sock"
     rules = tmp_path / "requirements.toml"
     rules.write_text(
         'allowed_approval_policies = ["on-request"]\n'
         'allowed_approvals_reviewers = ["auto_review"]\n'
         'allowed_sandbox_modes = ["read-only", "workspace-write"]\n'
         "[permissions.filesystem]\ndeny_read = "
-        + json.dumps([str(state), str(home), str(auth_dir)])
+        + json.dumps([str(state), str(home), str(auth_dir), str(mail_dir)])
         + "\n"
     )
-    with socket.socket(socket.AF_UNIX) as broker:
+    with socket.socket(socket.AF_UNIX) as broker, socket.socket(socket.AF_UNIX) as daemon:
+        daemon.bind(str(mail))
+        daemon.listen(1)
         broker.bind(str(auth))
         broker.listen(1)
         result = subprocess.run(
@@ -193,6 +198,7 @@ def test_managed_sandbox(tmp_path):
                 "ANTARES_DB_PATH": str(state / "db"),
                 "ANTARES_PROFILES_DIR": str(state / "profiles"),
                 "ANTARES_AUTH_SOCKET": str(auth),
+                "ANTARES_MAIL_CONTROL_SOCKET": str(mail),
                 "ANTARES_RESOURCES_DIR": str(resources),
             },
             capture_output=True,
