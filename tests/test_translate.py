@@ -25,6 +25,26 @@ def test_codex_translation():
     assert "cost_usd" not in done[-1].data
 
 
+def test_turn_error_deduplication():
+    translator = Translator("thr_1")
+    failure = {"message": "权限不足"}
+    notice = event("error", error=failure, willRetry=False)
+    done = event("turn/completed", turn={"status": "failed", "error": failure})
+    assert not translator.handle(event("error", error=failure, willRetry=True))
+    assert [e.data for e in translator.handle(notice)] == [
+        {"code": "codex_error", "message": "权限不足"}
+    ]
+    assert not translator.handle(notice)
+    assert [e.type for e in translator.handle(done)] == ["turn.done"]
+
+    translator.reset()
+    assert [e.type for e in translator.handle(notice)] == ["error"]
+    different = {"status": "failed", "error": {"message": "连接中断"}}
+    events = translator.handle(event("turn/completed", turn=different))
+    assert [e.type for e in events] == ["error", "turn.done"]
+    assert events[0].data["message"] == "连接中断"
+
+
 def test_child_completion():
     translator = Translator("thr_1")
     item = {

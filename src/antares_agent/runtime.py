@@ -180,7 +180,7 @@ class Runtime:
             response_model=SkillsListResponse,
         )
 
-    def sandbox(self, mode, extra_roots=()):
+    def sandbox(self, mode):
         if mode in {"plan", "readonly"}:
             return {"type": "readOnly"}
         return {
@@ -189,7 +189,6 @@ class Runtime:
             "writableRoots": [
                 str(self.settings.workspace),
                 str(skill_root(self.settings.workspace)),
-                *map(str, extra_roots),
             ],
         }
 
@@ -214,7 +213,7 @@ class Runtime:
         self.default_model = result.model
         return result.thread.id, model or result.model
 
-    async def turn(self, session, inputs, mode, effort, model, extra_roots=()):
+    async def turn(self, session, inputs, mode, effort, model, *, mail_context=None):
         client = await self.start()
         self.usage.pop(session, None)
         info = next((item for item in await self.models() if item["id"] == model), None)
@@ -226,7 +225,7 @@ class Runtime:
             "model": model,
             "approvalPolicy": "on-request",
             "approvalsReviewer": "auto_review",
-            "sandboxPolicy": self.sandbox(mode, extra_roots),
+            "sandboxPolicy": self.sandbox(mode),
             "collaborationMode": {
                 "mode": "plan" if mode == "plan" else "default",
                 "settings": {
@@ -236,6 +235,9 @@ class Runtime:
                 },
             },
         }
+        if mail_context is not None:
+            # Thread instructions persist across resumed turns.
+            options["additionalContext"] = {"mail": {"kind": "application", "value": mail_context}}
         return await asyncio.to_thread(client.turn_start, session, inputs, options)
 
     async def release(self, session):

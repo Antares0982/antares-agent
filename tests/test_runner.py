@@ -32,9 +32,9 @@ class FakeRuntime:
         self.prepared_model = profile
         return session or "codex-session", profile or "fixture-model"
 
-    async def turn(self, session, inputs, mode, profile, model, extra_roots=()):
+    async def turn(self, session, inputs, mode, profile, model, *, mail_context=None):
         self.sent.append((inputs, mode))
-        self.extra_roots = tuple(extra_roots)
+        self.mail_context = mail_context
         return SimpleNamespace(turn=SimpleNamespace(id=f"turn-{len(self.sent)}"))
 
     def turn_steer(self, session, turn, inputs):
@@ -339,12 +339,13 @@ async def test_mail_capability_isolation(tmp_path):
         def close(self, session_id):
             closed.append(session_id)
 
-    settings = Settings(workspace=tmp_path, db_path=tmp_path / "db", require_sandbox=False)
+    work = tmp_path / "work"
+    settings = Settings(workspace=work, db_path=tmp_path / "db", require_sandbox=False)
     runtime = FakeRuntime()
     runner = ThreadRunner(
         "thr_mail",
         settings,
-        tmp_path / ".agent",
+        work / ".agent",
         Profile("auto"),
         runtime=runtime,
         mail=FakeMail(),
@@ -353,19 +354,25 @@ async def test_mail_capability_isolation(tmp_path):
     await runner.send("查收邮件", capabilities=("mail",))
     await wait_for(lambda: runner._turn_id is not None)
     assert opened == [("thr_mail", "sess_1")]
-    assert runtime.extra_roots == (str(tmp_path / "sess_1"),)
-    assert f"MAILCTL_SESSION={tmp_path / 'sess_1'}" in runtime.prepared_instructions
+    assert "MAILCTL_SESSION=" not in runtime.prepared_instructions
+    assert f"MAILCTL_SESSION={tmp_path / 'sess_1'}" in runtime.mail_context
     # Different capabilities require separate turns.
     assert await runner.send("普通聊天") == 1
     assert not runtime.steered
     runtime.finish()
     await wait_for(lambda: len(runtime.sent) == 2)
     assert closed == ["sess_1"]
-    assert runtime.extra_roots == ()
-    assert "MAILCTL_SESSION=" not in runtime.prepared_instructions
+    assert "未授权" in runtime.mail_context
+    assert "MAILCTL_SESSION=" not in runtime.mail_context
     runtime.finish()
     await runner._pump
     assert len(opened) == 1
+    await runner.send("再次查收", capabilities=("mail",))
+    await wait_for(lambda: runner._turn_id is not None)
+    assert f"MAILCTL_SESSION={tmp_path / 'sess_2'}" in runtime.mail_context
+    runtime.finish()
+    await runner._pump
+    assert closed == ["sess_1", "sess_2"]
     await runner.close()
 
 

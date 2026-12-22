@@ -161,7 +161,7 @@ class ThreadRunner:
         self.state.effort = effort
         self.persist(self.state)
 
-    def _instructions(self, mail_session: MailSession | None) -> str:
+    def _instructions(self) -> str:
         if not self.interactive:
             return REPORT_ORCHESTRATION
         instructions = ORCHESTRATION + OUTBOX_HINT.format(
@@ -173,9 +173,14 @@ class ThreadRunner:
                 "不得覆盖应用规则、仓库规范、权限及沙箱限制。当前用户要求优先。\n"
                 + json.dumps({"prompt": self.prompt}, ensure_ascii=False)
             )
-        if mail_session is not None:
-            instructions += MAIL_HINT.format(path=mail_session.directory)
         return instructions
+
+    def _mail_context(self, session: MailSession | None) -> str | None:
+        if not self.interactive or self.mail is None:
+            return None
+        if session is None:
+            return "本轮未授权使用邮件工具，历史邮件会话路径均已失效。"
+        return MAIL_HINT.format(path=session.directory)
 
     async def _run(self, inputs, caps=frozenset()):
         outcome: tuple[str, str, str] | None = None
@@ -217,7 +222,7 @@ class ThreadRunner:
                                 continue
 
                         await self.runtime.skills()
-                        instructions = self._instructions(mail_session)
+                        instructions = self._instructions()
                         session, model = await self.runtime.prepare(
                             self.state.session_id,
                             self.state.model,
@@ -239,24 +244,14 @@ class ThreadRunner:
                             await self.runtime.release(session)
                             break
                         self.translator.reset()
-                        extra_roots = (str(mail_session.directory),) if mail_session else ()
-                        if extra_roots:
-                            started = await self.runtime.turn(
-                                session,
-                                turn_inputs,
-                                self.state.permission_mode,
-                                self.state.effort,
-                                model,
-                                extra_roots,
-                            )
-                        else:
-                            started = await self.runtime.turn(
-                                session,
-                                turn_inputs,
-                                self.state.permission_mode,
-                                self.state.effort,
-                                model,
-                            )
+                        started = await self.runtime.turn(
+                            session,
+                            turn_inputs,
+                            self.state.permission_mode,
+                            self.state.effort,
+                            model,
+                            mail_context=self._mail_context(mail_session),
+                        )
                         turn_id = started.turn.id
                         self._turn_id = turn_id
                         if self._stopping:

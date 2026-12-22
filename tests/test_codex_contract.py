@@ -307,14 +307,15 @@ async def test_initial_prompt_contract(tmp_path, model_endpoint):
         models = await runtime.models()
         info = next(m for m in models if m["is_default"])
         session = None
-        for index in range(3):
+        contexts = ("MAILCTL_SESSION=/mail/first", "MAIL_DISABLED", "MAILCTL_SESSION=/mail/next")
+        for index, context in enumerate(contexts):
             if index == 2:
                 await runtime.close()
                 runtime.client = CodexClient(config, runtime.handle_request)
                 await asyncio.to_thread(runtime.client.start)
                 await asyncio.to_thread(runtime.client.initialize)
             session, model = await runtime.prepare(session, info["id"], "auto", "INITIAL_PROMPT")
-            turn = await runtime.turn(session, "hello", "auto", None, model)
+            turn = await runtime.turn(session, "hello", "auto", None, model, mail_context=context)
             while True:
                 notification = await asyncio.to_thread(
                     runtime.client.next_turn_notification, turn.turn.id
@@ -323,6 +324,12 @@ async def test_initial_prompt_contract(tmp_path, model_endpoint):
                     assert notification.payload.turn.status.value == "completed"
                     break
             runtime.client.unregister_turn_notifications(turn.turn.id)
+            hints = [
+                item
+                for item in requests[-1]["input"]
+                if item.get("role") == "developer" and "MAIL" in json.dumps(item)
+            ]
+            assert hints and context in json.dumps(hints[-1])
             if index == 1:
                 await asyncio.to_thread(runtime.client.thread_compact, session)
                 async with asyncio.timeout(20):

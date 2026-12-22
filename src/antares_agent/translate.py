@@ -14,12 +14,20 @@ class Translator:
 
     def reset(self):
         self.seen: set[tuple[str, str]] = set()
+        self.reported_errors: set[str] = set()
         self.background_tasks.clear()
         self.usage = {}
         self.started = time.monotonic()
 
     def event(self, kind, data):
         return Event(kind, self.thread_id, data)
+
+    def _error_events(self, error):
+        if not error or error["message"] in self.reported_errors:
+            return []
+        message = error["message"]
+        self.reported_errors.add(message)
+        return [self.event(EventType.ERROR, {"code": "codex_error", "message": message})]
 
     def handle(self, notification):
         method = notification.method
@@ -32,23 +40,10 @@ class Translator:
             self.usage = payload["tokenUsage"]["last"]
             return []
         if method == "error":
-            if payload.get("willRetry"):
-                return []
-            return [
-                self.event(
-                    EventType.ERROR, {"code": "codex_error", "message": payload["error"]["message"]}
-                )
-            ]
+            return [] if payload.get("willRetry") else self._error_events(payload["error"])
         if method == "turn/completed":
             turn = payload["turn"]
-            events = []
-            if turn.get("error"):
-                events.append(
-                    self.event(
-                        EventType.ERROR,
-                        {"code": "codex_error", "message": turn["error"]["message"]},
-                    )
-                )
+            events = self._error_events(turn.get("error"))
             events.append(
                 self.event(
                     EventType.TURN_DONE,

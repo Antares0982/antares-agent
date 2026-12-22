@@ -41,19 +41,25 @@ async def test_forced_policy(tmp_path):
         ]
     )
     for mode, effort in (("plan", None), ("auto", "ultra")):
-        await runtime.turn("thread", "hello", mode, effort, "fixture-model")
+        context = "MAILCTL_SESSION=/mail/test" if mode == "auto" else None
+        await runtime.turn("thread", "hello", mode, effort, "fixture-model", mail_context=context)
     assert all(
         c["approvalsReviewer"] == "auto_review" and c["approvalPolicy"] == "on-request"
         for c in calls
     )
     assert calls[0]["sandboxPolicy"]["type"] == "readOnly"
+    assert "additionalContext" not in calls[0]
+    assert calls[1]["additionalContext"]["mail"]["value"] == "MAILCTL_SESSION=/mail/test"
     assert calls[0]["collaborationMode"]["mode"] == "plan"
     assert calls[1]["sandboxPolicy"]["networkAccess"]
     assert calls[1]["model"] == "fixture-model"
     assert calls[0]["collaborationMode"]["settings"]["reasoning_effort"] == "medium"
     assert calls[1]["collaborationMode"]["settings"]["reasoning_effort"] == "ultra"
     assert all(c["collaborationMode"]["settings"]["developer_instructions"] is None for c in calls)
-    assert str(tmp_path / ".agents/skills") in calls[1]["sandboxPolicy"]["writableRoots"]
+    assert calls[1]["sandboxPolicy"]["writableRoots"] == [
+        str(tmp_path),
+        str(tmp_path / ".agents/skills"),
+    ]
 
 
 async def test_model_catalog(tmp_path):

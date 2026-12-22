@@ -37,6 +37,12 @@ SQLite 保留 Codex thread ID、
 策略、审查器和 danger-full-access。意外进入客户端的命令/文件审批一律拒绝。
 执行沙箱允许联网，保留 Codex 的临时目录行为。沙箱启动自检失败会拒绝启动服务。
 
+邮件会话目录及下载文件由 `antares-mail` 写入。Agent 按已知路径读取
+`session.json` 和附件，通过客户端 socket 操作邮箱。`turns` 目录只允许组成员穿过，
+不能枚举。将会话路径加入 `writableRoots` 会导致 bubblewrap 在加载 `AGENTS.md` 时失败。
+恢复已有 thread 时，首次注入的指令不随轮次更新，因此通过 `turn/start.additionalContext`
+传递本轮的 `MAILCTL_SESSION` 或未授权提示。轮次结束即关闭会话，旧路径随之失效。
+
 模式只能在空闲时切换；忙碌时 HTTP 409。Telegram 支持 `/plan`、`/auto`、`/mode plan|auto`。
 需要用户决定时，Agent 用普通中文消息提问并结束本轮。没有审批按钮或 request_user_input 界面。
 profile 仅决定新会话的初始模式，固定为 `auto`、`plan`，不管理模型、effort 或提示词。
@@ -80,6 +86,7 @@ Telegram `/effort` 展示当前模型支持的级别及“默认（具体级别�
 根 `turn/completed` 结束一轮。子 Agent 的派遣与完成通过原生 collab 事件显示，编排提示词
 要求汇总前等待子任务；不模拟 Claude 的后台完成后自动续跑。中断会清空队列；进程崩溃和
 结果不确定的调用不自动重试。
+同一轮中，`error` 和 `turn/completed` 携带的相同错误消息只发送一次，保留 `turn.done`。
 
 所有会话从同一个工作区根目录启动，一轮任务可以操作多个仓库。仓库规范写在适用目录的
 `AGENTS.md`。工作区根目录的 `.agents/skills` 在 auto 模式下可写，每轮用 `skills/list`
